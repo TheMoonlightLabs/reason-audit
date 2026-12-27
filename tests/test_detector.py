@@ -11,7 +11,7 @@ from reason_audit.detector import (
     evaluate_suite,
     tokenize,
 )
-from reason_audit.report import render_markdown_card
+from reason_audit.report import render_markdown_card, render_sarif
 
 
 class TestReasonAudit(unittest.TestCase):
@@ -88,6 +88,20 @@ class TestReasonAudit(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, msg=proc.stderr)
         self.assertIn("bf16-healthy", proc.stdout)
         self.assertIn("COLLAPSED", proc.stdout)
+
+    def test_sarif_output_and_fail_on_collapse(self) -> None:
+        suite = evaluate_suite(
+            [
+                {"id": "ok-1", "model": "bf16", "trace": "Distinct step one two three four five."},
+                {"id": "bad-1", "model": "q4", "trace": ("looping thought step alpha beta gamma delta " * 5)},
+            ]
+        )
+        sarif = render_sarif(suite, artifact_uri="fixtures/sample_traces.jsonl")
+        self.assertEqual(sarif["version"], "2.1.0")
+        results = sarif["runs"][0]["results"]
+        self.assertEqual(len(results), 1)
+        self.assertEqual(results[0]["ruleId"], "RA001")
+        self.assertEqual(results[0]["level"], "error")
 
 
 if __name__ == "__main__":
