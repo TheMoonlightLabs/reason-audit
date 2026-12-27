@@ -47,7 +47,7 @@ def detect_ngram_loops(
     tokens: list[str],
     n: int = 8,
     min_repeats: int = 3,
-    max_period: int = 256,
+    max_period: int = 8192,
 ) -> dict[str, Any]:
     """Detect earliest cyclic n-gram repetition loop in a token sequence."""
     total = len(tokens)
