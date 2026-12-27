@@ -1,0 +1,29 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "reason-audit"
+version = "0.1.0"
+description = "Zero-dependency auditing toolkit for long-horizon LLM reasoning loop collapse, hidden repair artifacts, and false-proceed reliability."
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = []
+license = { text = "MIT" }
+keywords = ["llm", "reasoning", "quantization", "evaluation", "reliability", "benchmark"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Science/Research",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+
+[project.scripts]
+reason-audit = "reason_audit.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["reason_audit*"]
