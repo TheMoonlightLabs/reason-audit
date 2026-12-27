@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import argparse
 import json
+import sys
 import os
 from pathlib import Path
 from typing import Any
 
+from .compaction import evaluate_compaction
 from .detector import evaluate_suite
 from .report import render_markdown_card, render_sarif
 from .roofline import GPU_PRESETS, ModelSpec, estimate_roofline
@@ -98,6 +100,17 @@ def cmd_roofline(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_compaction(args: argparse.Namespace) -> int:
+    pre = Path(args.pre).read_text(encoding="utf-8") if Path(args.pre).exists() else args.pre
+    post = Path(args.post).read_text(encoding="utf-8") if Path(args.post).exists() else args.post
+    anchors = [a.strip() for a in args.anchors.split(",") if a.strip()]
+    res = evaluate_compaction(pre, post, anchors, record_id=args.id)
+    print(json.dumps(res, indent=2))
+    if args.fail_on_amnesia and res["verdict"] == "AMNESIA":
+        return 2
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="reason-audit",
@@ -149,6 +162,14 @@ def main(argv: list[str] | None = None) -> int:
     p_roof.add_argument("--concurrency", type=int, default=16, help="Concurrent active requests")
     p_roof.add_argument("--target-tpot-ms", type=float, default=50.0, help="Target TPOT latency SLA (ms)")
     p_roof.set_defaults(func=cmd_roofline)
+
+    p_comp = sub.add_parser("compaction", help="Audit context-compaction summary against critical anchors")
+    p_comp.add_argument("--pre", required=True, help="Pre-compaction transcript text or file path")
+    p_comp.add_argument("--post", required=True, help="Post-compaction summary text or file path")
+    p_comp.add_argument("--anchors", required=True, help="Comma-separated critical anchors that must survive")
+    p_comp.add_argument("--id", default="compaction-1", help="Optional record identifier")
+    p_comp.add_argument("--fail-on-amnesia", action="store_true", help="Exit with code 2 if verdict is AMNESIA")
+    p_comp.set_defaults(func=cmd_compaction)
 
     args = parser.parse_args(argv)
     return int(args.func(args))
