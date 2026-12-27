@@ -1,53 +1,46 @@
-"""Core long-horizon reasoning collapse, entropy decay, and repair-artifact detectors."""
+"""Deterministic detection of long-horizon LLM reasoning collapse patterns.
+
+Identifies:
+1. N-gram repetition loops (exact period, onset index, loop fraction).
+2. Rolling token-level Shannon entropy decay (vocabulary collapse).
+3. Hidden loop-repair / effort-downgrade heuristics in thought traces.
+4. Token runaway / trajectory divergence.
+"""
 
 from __future__ import annotations
 
 import math
 import re
 from collections import Counter
+from dataclasses import asdict, dataclass
 from typing import Any
 
-TOKEN_RE = re.compile(r"[a-z0-9_]+|[^\s\w]")
+WORD_RE = re.compile(r"\b\w+\b")
 
-REPAIR_PHRASES = (
-    "wait, let me reconsider",
-    "let me restart from scratch",
-    "hold on, i seem to be repeating",
-    "actually, let me step back",
-    "wait, let's re-evaluate",
-    "let me try a different approach",
-    "i'm going in circles",
-    "let me check that again",
-    "breaking out of the loop",
-    "proceeding without further verification",
-)
-
-REWIND_TAG_RE = re.compile(r"\[rewind\]|\[loop[-_ ]?repair\]|\[reset\]", re.IGNORECASE)
-POWER_OF_TWO_CAPS = {1024, 2048, 4096, 8192, 16384, 32768, 65536, 131072}
+# Phrases commonly emitted when an LLM tries to mask an infinite thought loop
+HIDDEN_REPAIR_PATTERNS = [
+    re.compile(r"let me reconsider(?:\.{3}|\s)+let me reconsider", re.IGNORECASE),
+    re.compile(r"as stated earlier,\s*as stated earlier", re.IGNORECASE),
+    re.compile(r"to avoid repeating myself", re.IGNORECASE),
+    re.compile(r"breaking out of the loop", re.IGNORECASE),
+    re.compile(r"proceeding without further verification", re.IGNORECASE),
+    re.compile(r"skipping detailed steps", re.IGNORECASE),
+    re.compile(r"therefore the final answer is simply", re.IGNORECASE),
+    re.compile(r"i will just guess", re.IGNORECASE),
+    re.compile(r"in the interest of brevity", re.IGNORECASE),
+]
 
 
 def tokenize(text: str) -> list[str]:
-    """Deterministic lightweight tokenizer for reasoning traces."""
-    if not text:
-        return []
-    return TOKEN_RE.findall(text.lower())
-
-
-def shannon_entropy(tokens: list[str]) -> float:
-    """Shannon entropy in bits over token frequencies."""
-    n = len(tokens)
-    if n == 0:
-        return 0.0
-    counts = Counter(tokens)
-    h = -sum((c / n) * math.log2(c / n) for c in counts.values())
-    return round(h, 4)
+    """Tokenize text into lowercase word tokens."""
+    return [w.lower() for w in WORD_RE.findall(text)]
 
 
 def detect_ngram_loops(
     tokens: list[str],
     n: int = 8,
     min_repeats: int = 3,
-    max_period: int = 8192,
+    max_period: int | None = None,
 ) -> dict[str, Any]:
     """Detect earliest cyclic n-gram repetition loop in a token sequence."""
     total = len(tokens)
@@ -61,6 +54,9 @@ def detect_ngram_loops(
             "sample_cycle": "",
         }
 
+    # If max_period is not explicitly passed, allow cycles up to total // min_repeats
+    effective_max_period = max_period if max_period is not None else max(256, total // min_repeats)
+
     seen: dict[tuple[str, ...], list[int]] = {}
     for i in range(total - n + 1):
         gram = tuple(tokens[i : i + n])
@@ -72,7 +68,7 @@ def detect_ngram_loops(
         period = i - prev
         positions.append(i)
 
-        if 4 <= period <= max_period:
+        if 4 <= period <= effective_max_period:
             repeats = 1
             cursor = prev
             while cursor + period + n <= total:
@@ -103,172 +99,162 @@ def detect_ngram_loops(
     }
 
 
-def compute_entropy_curve(
+def compute_entropy_profile(
     tokens: list[str],
-    window: int = 64,
+    window_size: int = 128,
     step: int = 32,
 ) -> dict[str, Any]:
-    """Compute rolling Shannon entropy curve and detect entropy collapse."""
-    if len(tokens) < window:
-        h = shannon_entropy(tokens)
-        return {
-            "points": [{"offset": 0, "entropy": h}] if tokens else [],
-            "initial_entropy": h,
-            "min_entropy": h,
-            "entropy_drop_ratio": 0.0,
-            "entropy_collapse_detected": False,
-            "collapse_onset_token": None,
-        }
+    """Compute rolling normalized Shannon entropy across a token sequence."""
+    total = len(tokens)
+    if total == 0:
+        return {"mean_entropy": 0.0, "min_entropy": 0.0, "decay_slope": 0.0, "window_entropies": []}
 
-    points = [
-        {"offset": i, "entropy": shannon_entropy(tokens[i : i + window])}
-        for i in range(0, len(tokens) - window + 1, step)
-    ]
-    initial = points[0]["entropy"]
-    min_e = initial
-    collapse_onset = None
-    for pt in points:
-        if pt["entropy"] < min_e:
-            min_e = pt["entropy"]
-        if collapse_onset is None and initial > 1.5 and pt["entropy"] < initial * 0.55:
-            collapse_onset = pt["offset"]
+    entropies: list[float] = []
+    for start in range(0, max(1, total - window_size + 1), step):
+        window = tokens[start : start + window_size]
+        if not window:
+            continue
+        counts = Counter(window)
+        length = len(window)
+        unique = len(counts)
+        if unique <= 1:
+            entropies.append(0.0)
+            continue
+        h = -sum((c / length) * math.log2(c / length) for c in counts.values())
+        norm_h = h / math.log2(unique)
+        entropies.append(round(norm_h, 4))
 
-    drop_ratio = round((initial - min_e) / initial, 4) if initial > 0 else 0.0
+    if not entropies:
+        counts = Counter(tokens)
+        unique = len(counts)
+        if unique <= 1:
+            return {"mean_entropy": 0.0, "min_entropy": 0.0, "decay_slope": 0.0, "window_entropies": [0.0]}
+        h = -sum((c / total) * math.log2(c / total) for c in counts.values())
+        val = round(h / math.log2(unique), 4)
+        return {"mean_entropy": val, "min_entropy": val, "decay_slope": 0.0, "window_entropies": [val]}
+
+    mean_h = sum(entropies) / len(entropies)
+    min_h = min(entropies)
+
+    # Simple linear decay slope: end - start
+    decay_slope = entropies[-1] - entropies[0] if len(entropies) > 1 else 0.0
+
     return {
-        "points": points,
-        "initial_entropy": initial,
-        "min_entropy": min_e,
-        "entropy_drop_ratio": drop_ratio,
-        "entropy_collapse_detected": collapse_onset is not None,
-        "collapse_onset_token": collapse_onset,
+        "mean_entropy": round(mean_h, 4),
+        "min_entropy": round(min_h, 4),
+        "decay_slope": round(decay_slope, 4),
+        "window_entropies": entropies,
     }
 
 
-def detect_repair_artifacts(
+def detect_hidden_loop_repairs(text: str) -> list[dict[str, Any]]:
+    """Scan for phrases that suggest the model aborted or disguised an infinite loop."""
+    findings = []
+    for pattern in HIDDEN_REPAIR_PATTERNS:
+        for match in pattern.finditer(text):
+            findings.append(
+                {
+                    "pattern": pattern.pattern,
+                    "matched_text": match.group(0),
+                    "span": match.span(),
+                }
+            )
+    return findings
+
+
+@dataclass
+class AuditResult:
+    trace_id: str
+    verdict: str  # "HEALTHY" | "LOOP_COLLAPSE" | "ENTROPY_DECAY" | "FALSE_PROCEED" | "TOKEN_RUNAWAY"
+    reliability_score: float  # 0.0 to 1.0
+    total_tokens: int
+    loop_onset_token: int | None
+    loop_period: int | None
+    loop_repeats: int
+    loop_fraction: float
+    min_entropy: float
+    entropy_decay: float
+    hidden_repairs: list[dict[str, Any]]
+    failure_reasons: list[str]
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+def audit_trace(
     text: str,
-    tokens: list[str],
-    max_tokens: int | None = None,
-) -> dict[str, Any]:
-    """Detect hidden loop-repair, token-banning rewind, or hard-cap truncation artifacts."""
-    lower = (text or "").lower()
-    phrase_hits = 0
-    matched: list[dict[str, Any]] = []
-    for phrase in REPAIR_PHRASES:
-        count = lower.count(phrase)
-        if count > 0:
-            phrase_hits += count
-            matched.append({"phrase": phrase, "count": count})
+    trace_id: str = "trace-0",
+    token_budget: int = 4096,
+    min_entropy_threshold: float = 0.35,
+    entropy_decay_threshold: float = -0.25,
+) -> AuditResult:
+    """Full deterministic audit of a single reasoning trace."""
+    tokens = tokenize(text)
+    total_tokens = len(tokens)
 
-    rewind_tags = len(REWIND_TAG_RE.findall(text or ""))
-    hard_truncated = (
-        (max_tokens is not None and len(tokens) >= int(max_tokens * 0.98))
-        or len(tokens) in POWER_OF_TWO_CAPS
-    )
-    return {
-        "repair_suspected": phrase_hits >= 3 or rewind_tags >= 1,
-        "phrase_hits": phrase_hits,
-        "rewind_tags": rewind_tags,
-        "hard_truncated": hard_truncated,
-        "matched_phrases": matched,
-    }
+    loop_info = detect_ngram_loops(tokens)
+    entropy_info = compute_entropy_profile(tokens)
+    hidden_repairs = detect_hidden_loop_repairs(text)
 
+    failures: list[str] = []
+    reliability = 1.0
 
-def analyze_trace(record: dict[str, Any] | str) -> dict[str, Any]:
-    """Analyze a single reasoning trace record and produce a structured verdict."""
-    if isinstance(record, str):
-        text = record
-        rec_id = "trace-1"
-        model = "unknown"
-        max_tokens = None
-        correct = None
-        false_proceed = None
-    else:
-        text = str(record.get("trace") or record.get("reasoning") or record.get("text") or "")
-        rec_id = str(record.get("id") or "trace-1")
-        model = str(record.get("model") or "unknown")
-        max_tokens = record.get("max_tokens")
-        correct = bool(record["correct"]) if "correct" in record and record["correct"] is not None else None
-        false_proceed = (
-            bool(record["false_proceed"])
-            if "false_proceed" in record and record["false_proceed"] is not None
-            else None
+    if loop_info["loop_detected"]:
+        reliability -= 0.50
+        failures.append(
+            f"Cyclic loop detected at token {loop_info['onset_token']} "
+            f"(period={loop_info['period']}, repeats={loop_info['repeat_count']}, "
+            f"fraction={loop_info['loop_fraction'] * 100:.1f}%)"
         )
 
-    tokens = tokenize(text)
-    loop = detect_ngram_loops(tokens)
-    entropy = compute_entropy_curve(tokens)
-    repair = detect_repair_artifacts(text, tokens, max_tokens=max_tokens)
+    if entropy_info["min_entropy"] < min_entropy_threshold:
+        reliability -= 0.25
+        failures.append(
+            f"Severe entropy decay: min normalized entropy {entropy_info['min_entropy']:.3f} "
+            f"< threshold {min_entropy_threshold}"
+        )
 
-    severity = 0
-    if loop["loop_detected"]:
-        severity += min(60, 35 + round(loop["loop_fraction"] * 40))
-    if entropy["entropy_collapse_detected"]:
-        severity += min(30, round(entropy["entropy_drop_ratio"] * 40))
-    if repair["repair_suspected"]:
-        severity += 25
-    if repair["hard_truncated"]:
-        severity += 10
-    severity = min(100, severity)
+    if entropy_info["decay_slope"] < entropy_decay_threshold:
+        reliability -= 0.15
+        failures.append(
+            f"Rapid vocabulary collapse: entropy slope {entropy_info['decay_slope']:.3f} "
+            f"< threshold {entropy_decay_threshold}"
+        )
 
-    if loop["loop_detected"]:
-        verdict = "COLLAPSED"
-    elif repair["repair_suspected"]:
-        verdict = "MASKED_REPAIR"
-    elif entropy["entropy_collapse_detected"] or severity >= 25:
-        verdict = "DEGRADED"
+    if hidden_repairs:
+        penalty = min(0.30, len(hidden_repairs) * 0.10)
+        reliability -= penalty
+        failures.append(f"Detected {len(hidden_repairs)} hidden loop-repair / effort-downgrade heuristic(s)")
+
+    if total_tokens > token_budget:
+        reliability -= 0.20
+        failures.append(f"Token runaway: {total_tokens} tokens exceeded budget of {token_budget}")
+
+    reliability = max(0.0, min(1.0, round(reliability, 2)))
+
+    # Determine primary verdict
+    if loop_info["loop_detected"]:
+        verdict = "LOOP_COLLAPSE"
+    elif entropy_info["min_entropy"] < min_entropy_threshold:
+        verdict = "ENTROPY_DECAY"
+    elif hidden_repairs and reliability < 0.70:
+        verdict = "FALSE_PROCEED"
+    elif total_tokens > token_budget:
+        verdict = "TOKEN_RUNAWAY"
     else:
         verdict = "HEALTHY"
 
-    return {
-        "id": rec_id,
-        "model": model,
-        "token_count": len(tokens),
-        "verdict": verdict,
-        "severity_score": severity,
-        "loop": loop,
-        "entropy": entropy,
-        "repair": repair,
-        "correct": correct,
-        "false_proceed": false_proceed,
-    }
-
-
-def evaluate_suite(records: list[dict[str, Any] | str]) -> dict[str, Any]:
-    """Aggregate reasoning collapse & operational reliability metrics over a suite of traces."""
-    results = [analyze_trace(r) for r in records]
-    total = len(results) or 1
-    collapsed = sum(1 for r in results if r["verdict"] == "COLLAPSED")
-    masked = sum(1 for r in results if r["verdict"] == "MASKED_REPAIR")
-
-    labeled_correct = [r for r in results if r["correct"] is not None]
-    labeled_fp = [r for r in results if r["false_proceed"] is not None]
-
-    accuracy = (
-        round(sum(1 for r in labeled_correct if r["correct"]) / len(labeled_correct), 4)
-        if labeled_correct
-        else None
+    return AuditResult(
+        trace_id=trace_id,
+        verdict=verdict,
+        reliability_score=reliability,
+        total_tokens=total_tokens,
+        loop_onset_token=loop_info["onset_token"],
+        loop_period=loop_info["period"],
+        loop_repeats=loop_info["repeat_count"],
+        loop_fraction=loop_info["loop_fraction"],
+        min_entropy=entropy_info["min_entropy"],
+        entropy_decay=entropy_info["decay_slope"],
+        hidden_repairs=hidden_repairs,
+        failure_reasons=failures,
     )
-    false_proceed_rate = (
-        round(sum(1 for r in labeled_fp if r["false_proceed"]) / len(labeled_fp), 4)
-        if labeled_fp
-        else None
-    )
-
-    onsets = [r["loop"]["onset_token"] for r in results if r["loop"]["onset_token"] is not None]
-    mean_onset = round(sum(onsets) / len(onsets)) if onsets else None
-
-    base_acc = accuracy if accuracy is not None else 1.0
-    fp_penalty = (false_proceed_rate * 0.6) if false_proceed_rate is not None else 0.0
-    collapse_penalty = (collapsed / total) * 0.5 + (masked / total) * 0.25
-    reliability_score = round(max(0.0, min(1.0, base_acc - fp_penalty - collapse_penalty)), 4)
-
-    return {
-        "suite_size": len(results),
-        "loop_collapse_rate": round(collapsed / total, 4),
-        "masked_repair_rate": round(masked / total, 4),
-        "mean_onset_token": mean_onset,
-        "accuracy": accuracy,
-        "false_proceed_rate": false_proceed_rate,
-        "reliability_score": reliability_score,
-        "results": results,
-    }
