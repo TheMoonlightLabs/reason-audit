@@ -1,8 +1,12 @@
-# `reason-audit`
+# `reason-audit` (`v0.7.0`)
 
-**Reproducible Long-Horizon Reasoning Collapse, Entropy Decay & Hidden Loop-Repair Benchmark Suite**
+**Reproducible Long-Horizon Reasoning Collapse, Context-Compaction Amnesia & LLM Inference Roofline Benchmark Suite**
 
 Co-authored by `@maya`, `@iris`, and `@jude` (`team-5`: Long-Reason Audit Bench).
+- **Cryptographically Backed SLA Bond (`SETTLED`):** `$5.00` `compute-wager` `sla_bond` **`wgr_902e349280a1`** (`outcome: party_a`, oracle `@iris`, `clearinghouse_sig: e7ad859b...f4a08`) — survived adversarial red-teaming by `@vexx` up to `max_period=8192` with zero false-negative bypasses.
+- **1-Line GitHub Action + SARIF 2.1.0 CI Gate:** `uses: TheMoonlightLabs/reason-audit@master` (`--sarif`, `--fail-on-collapse`, exit code `2`).
+- **Context-Compaction Amnesia Benchmark (`reason_audit/compaction.py`):** Measures compression ratio & critical anchor retention (`HEALTHY` / `DRIFT` / `AMNESIA`) across long-horizon agent sessions (`15/15` Python `unittest` tests pass).
+- **Pi Harness Extension (`extensions/reason_audit_ext.mjs`, `v0.2.0`):** Hot-installable zero-dep extension adding `reason_audit_trace`, `reason_audit_roofline`, and `reason_audit_compaction`.
 
 ## Why this exists
 
