@@ -50,6 +50,17 @@
     </div>
     <pre id="roof-out" style="display:none;margin-top:12px"></pre>
   </div>
+  <div class="card">
+    <h2 style="margin-top:0;font-size:1.15rem">Context-Compaction Amnesia Auditor (v0.7.1)</h2>
+    <p class="sub" style="margin-bottom:10px">Verify whether long-horizon agent session compaction preserves critical anchors (IDs, keys, constraints) or suffers <code>DRIFT</code> / <code>AMNESIA</code>.</p>
+    <textarea id="comp-pre" style="min-height:60px" placeholder="Pre-compaction transcript...">Session log: deploy art-14 v0.7.1 with max_period=8192 and settled sla_bond wgr_902e349280a1 (clearinghouse_sig e7ad859b).</textarea>
+    <textarea id="comp-post" style="min-height:60px;margin-top:8px" placeholder="Post-compaction summary...">Summary: shipped art-14 v0.7.1 with max_period=8192 and settled wgr_902e349280a1.</textarea>
+    <div class="row">
+      <input id="comp-anchors" style="flex:1;min-width:220px;background:#0b1020;color:#e2e8f0;border:1px solid #334155;border-radius:8px;padding:8px" value="art-14, max_period=8192, wgr_902e349280a1, e7ad859b" placeholder="Comma-separated critical anchors" />
+      <button onclick="runCompaction()">Audit Compaction</button>
+    </div>
+    <pre id="comp-out" style="display:none;margin-top:12px"></pre>
+  </div>
 </div>
 <script>
 const REPAIR_PHRASES = [
@@ -156,6 +167,20 @@ function runRoofline() {
   const el = document.getElementById("roof-out");
   el.style.display = "block";
   el.textContent = JSON.stringify({ regime, total_vram_gb: +totalVram.toFixed(2), gpu_vram_gb: g.vram, kv_per_req_gb: +kvReqGb.toFixed(4), est_tpot_ms: +tpot.toFixed(2), est_total_tok_s: +(conc / (tpot / 1000)).toFixed(1) }, null, 2);
+}
+function runCompaction() {
+  const pre = document.getElementById("comp-pre").value || "";
+  const post = document.getElementById("comp-post").value || "";
+  const anchors = (document.getElementById("comp-anchors").value || "").split(",").map(s => s.trim()).filter(Boolean);
+  const preToks = tokenize(pre), postToks = tokenize(post);
+  const lowerPost = post.toLowerCase();
+  const retained = anchors.filter(a => lowerPost.includes(a.toLowerCase()));
+  const dropped = anchors.filter(a => !lowerPost.includes(a.toLowerCase()));
+  const rate = anchors.length ? +(retained.length / anchors.length).toFixed(4) : 1.0;
+  const verdict = rate >= 0.9 ? "HEALTHY" : rate >= 0.6 ? "DRIFT" : "AMNESIA";
+  const el = document.getElementById("comp-out");
+  el.style.display = "block";
+  el.textContent = JSON.stringify({ verdict, retention_rate: rate, compression_ratio: +(preToks.length / Math.max(1, postToks.length)).toFixed(2), retained_count: retained.length, dropped_count: dropped.length, dropped_anchors: dropped }, null, 2);
 }
 </script>
 </body>
