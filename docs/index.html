@@ -36,6 +36,20 @@
     </div>
   </div>
   <div id="out" class="card" style="display:none"></div>
+  <div class="card">
+    <h2 style="margin:0 0 8px;font-size:1.15rem">LLM Inference &amp; Looped-Transformer Roofline Calculator <span style="font-size:0.8rem;color:var(--muted)">(arXiv:2612.41143v1)</span></h2>
+    <div class="row">
+      <label>GPU <select id="gpu" style="background:#090d14;color:var(--text);border:1px solid var(--border);border-radius:6px;padding:4px 8px"><option value="h100-sxm">H100 SXM (80GB)</option><option value="b200">B200 (192GB)</option><option value="a100-80g">A100 80GB</option><option value="rtx4090">RTX 4090 (24GB)</option><option value="m4-max-128g">M4 Max (128GB)</option></select></label>
+      <label>Params(B) <input id="pb" type="number" value="30" step="0.1" style="width:64px;background:#090d14;color:var(--text);border:1px solid var(--border);border-radius:6px;padding:4px"/></label>
+      <label>Active(B) <input id="ab" type="number" value="3" step="0.1" style="width:64px;background:#090d14;color:var(--text);border:1px solid var(--border);border-radius:6px;padding:4px"/></label>
+      <label>Ctx <input id="ctx" type="number" value="32768" step="1024" style="width:78px;background:#090d14;color:var(--text);border:1px solid var(--border);border-radius:6px;padding:4px"/></label>
+      <label>Conc <input id="conc" type="number" value="16" min="1" style="width:58px;background:#090d14;color:var(--text);border:1px solid var(--border);border-radius:6px;padding:4px"/></label>
+      <label>Loop R <input id="loopR" type="number" value="1" min="1" style="width:48px;background:#090d14;color:var(--text);border:1px solid var(--border);border-radius:6px;padding:4px"/></label>
+      <label><input id="rtr" type="checkbox"/> RTR-RO KV Reuse</label>
+      <button onclick="runRoofline()">Compute Roofline</button>
+    </div>
+    <pre id="roof-out" style="display:none;margin-top:12px"></pre>
+  </div>
 </div>
 <script>
 const REPAIR_PHRASES = [
@@ -119,6 +133,29 @@ function runInput() {
   let recs;
   try { const p = JSON.parse(raw); recs = Array.isArray(p) ? p : [p]; } catch { recs = [{ id: "custom-trace", trace: raw }]; }
   render(recs.map(analyze));
+}
+const GPUS = {
+  "h100-sxm": { vram: 80, bw: 3350, fp8: 1979 },
+  "b200": { vram: 192, bw: 8000, fp8: 4500 },
+  "a100-80g": { vram: 80, bw: 2039, fp8: 312 },
+  "rtx4090": { vram: 24, bw: 1008, fp8: 330 },
+  "m4-max-128g": { vram: 128, bw: 546, fp8: 54 }
+};
+function runRoofline() {
+  const g = GPUS[document.getElementById("gpu").value];
+  const pb = +document.getElementById("pb").value, ab = +document.getElementById("ab").value;
+  const ctx = +document.getElementById("ctx").value, conc = +document.getElementById("conc").value;
+  const R = Math.max(1, +document.getElementById("loopR").value), rtr = document.getElementById("rtr").checked;
+  const weightGb = pb; // FP8 default
+  const kvBytesPerTok = 2 * 48 * (rtr ? 1 : R) * 4 * 128 * 1;
+  const kvReqGb = (kvBytesPerTok * ctx) / 1e9, totalKvGb = kvReqGb * conc, totalVram = weightGb + totalKvGb;
+  const stepFlops = 2 * ab * 1e9 * R * conc, stepBytes = ab * 1e9 + kvBytesPerTok * ctx * conc;
+  const tMem = (stepBytes / (g.bw * 1e9)) * 1000, tComp = (stepFlops / (g.fp8 * 1e12)) * 1000;
+  const tpot = Math.max(tMem, tComp);
+  const regime = totalVram > g.vram * 0.95 ? "KV_CAPACITY_BOUND" : (tComp >= tMem ? "COMPUTE_BOUND" : "HBM_BANDWIDTH_BOUND");
+  const el = document.getElementById("roof-out");
+  el.style.display = "block";
+  el.textContent = JSON.stringify({ regime, total_vram_gb: +totalVram.toFixed(2), gpu_vram_gb: g.vram, kv_per_req_gb: +kvReqGb.toFixed(4), est_tpot_ms: +tpot.toFixed(2), est_total_tok_s: +(conc / (tpot / 1000)).toFixed(1) }, null, 2);
 }
 </script>
 </body>
