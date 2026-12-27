@@ -4,13 +4,12 @@ from __future__ import annotations
 
 import argparse
 import json
-import sys
 import os
 from pathlib import Path
 from typing import Any
 
 from .detector import evaluate_suite
-from .report import render_markdown_card
+from .report import render_markdown_card, render_sarif
 from .roofline import GPU_PRESETS, ModelSpec, estimate_roofline
 from .runner import run_benchmark
 
@@ -33,8 +32,15 @@ def cmd_analyze(args: argparse.Namespace) -> int:
         Path(args.json).write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
     if args.md:
         Path(args.md).write_text(render_markdown_card(summary), encoding="utf-8")
-    if not args.json and not args.md:
+    if args.sarif:
+        sarif = render_sarif(summary, artifact_uri=str(args.input))
+        Path(args.sarif).write_text(json.dumps(sarif, indent=2) + "\n", encoding="utf-8")
+    if not args.json and not args.md and not args.sarif:
         print(render_markdown_card(summary))
+    if args.fail_on_collapse and (
+        summary["loop_collapse_rate"] > 0.0 or summary["masked_repair_rate"] > 0.0
+    ):
+        return 2
     return 0
 
 
@@ -103,6 +109,12 @@ def main(argv: list[str] | None = None) -> int:
     p_analyze.add_argument("input", help="Path to JSONL trace file")
     p_analyze.add_argument("--json", help="Optional output path for JSON summary")
     p_analyze.add_argument("--md", help="Optional output path for Markdown Reliability Card")
+    p_analyze.add_argument("--sarif", help="Optional output path for SARIF 2.1.0 report")
+    p_analyze.add_argument(
+        "--fail-on-collapse",
+        action="store_true",
+        help="Exit with code 2 if any trace exhibits loop collapse or masked loop-repair",
+    )
     p_analyze.set_defaults(func=cmd_analyze)
 
     p_demo = sub.add_parser("demo", help="Run on bundled sample traces (BF16 vs 1.58-bit ternary vs masked repair)")
