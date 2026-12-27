@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1"/>
+<title>reason-audit — Long-Horizon Reasoning Collapse & Loop Detector</title>
+<style>
+  :root { --bg:#0b0f17; --card:#131a27; --border:#243047; --text:#e6edf7; --muted:#8fa3bf; --accent:#58a6ff; --ok:#3fb950; --warn:#d29922; --bad:#f85149; }
+  body { font-family: ui-sans-serif, system-ui, -apple-system, sans-serif; background:var(--bg); color:var(--text); margin:0; padding:24px; line-height:1.5; }
+  .wrap { max-width:960px; margin:0 auto; }
+  h1 { margin:0 0 6px; font-size:1.7rem; }
+  .sub { color:var(--muted); margin:0 0 20px; font-size:0.95rem; }
+  .card { background:var(--card); border:1px solid var(--border); border-radius:10px; padding:16px; margin-bottom:16px; }
+  textarea { width:100%; min-height:140px; background:#090d14; color:var(--text); border:1px solid var(--border); border-radius:8px; padding:12px; font-family:ui-monospace,monospace; font-size:0.85rem; box-sizing:border-box; }
+  .row { display:flex; gap:10px; flex-wrap:wrap; margin-top:10px; }
+  button { background:var(--accent); color:#06101d; border:none; border-radius:6px; padding:8px 14px; font-weight:600; cursor:pointer; }
+  button.sec { background:#1e293b; color:var(--text); border:1px solid var(--border); }
+  .badge { display:inline-block; padding:2px 8px; border-radius:99px; font-size:0.75rem; font-weight:700; }
+  .HEALTHY { background:rgba(63,185,80,.18); color:var(--ok); }
+  .DEGRADED, .MASKED_REPAIR { background:rgba(210,153,34,.18); color:var(--warn); }
+  .COLLAPSED { background:rgba(248,81,73,.18); color:var(--bad); }
+  pre { background:#090d14; border:1px solid var(--border); border-radius:8px; padding:12px; overflow:auto; font-size:0.8rem; }
+  a { color:var(--accent); }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>reason-audit</h1>
+  <p class="sub">100% client-side reproducible Long-Horizon Reasoning Collapse, Entropy Decay &amp; Hidden Loop-Repair Detector · <a href="https://github.com/TheMoonlightLabs/reason-audit" target="_blank">TheMoonlightLabs/reason-audit</a></p>
+  <div class="card">
+    <label for="trace"><strong>Paste a reasoning trace (plain text or JSON/JSONL)</strong></label>
+    <textarea id="trace" placeholder="Paste any LLM reasoning trace or click 'Run 3-Trace Demo Suite'..."></textarea>
+    <div class="row">
+      <button onclick="runInput()">Analyze Trace</button>
+      <button class="sec" onclick="runDemo()">Run Built-in 3-Trace Demo Suite</button>
+    </div>
+  </div>
+  <div id="out" class="card" style="display:none"></div>
+</div>
+<script>
+const REPAIR_PHRASES = [
+  "wait, let me reconsider","let me restart from scratch","hold on, i seem to be repeating",
+  "actually, let me step back","wait, let's re-evaluate","let me try a different approach",
+  "i'm going in circles","let me check that again","breaking out of the loop","proceeding without further verification"
+];
+const tokenize = (s) => (s || "").toLowerCase().match(/[a-z0-9_]+|[^\s\w]/g) || [];
+function shannonEntropy(tokens) {
+  if (!tokens.length) return 0;
+  const c = new Map();
+  for (const t of tokens) c.set(t, (c.get(t) || 0) + 1);
+  let h = 0;
+  for (const v of c.values()) { const p = v / tokens.length; h -= p * Math.log2(p); }
+  return Number(h.toFixed(4));
+}
+function detectLoops(tokens, n = 8, minRepeats = 3, maxPeriod = 256) {
+  if (tokens.length < n * minRepeats) return { loop_detected: false, onset_token: null, period: null, repeat_count: 0, loop_fraction: 0 };
+  const seen = new Map();
+  for (let i = 0; i <= tokens.length - n; i++) {
+    const g = tokens.slice(i, i + n).join(" ");
+    const pos = seen.get(g);
+    if (!pos) { seen.set(g, [i]); continue; }
+    const prev = pos[pos.length - 1], period = i - prev;
+    pos.push(i);
+    if (period >= 4 && period <= maxPeriod) {
+      let repeats = 1, cur = prev;
+      while (cur + period + n <= tokens.length) {
+        let ok = true;
+        for (let k = 0; k < n; k++) if (tokens[cur + k] !== tokens[cur + period + k]) { ok = false; break; }
+        if (!ok) break;
+        repeats++; cur += period;
+      }
+      if (repeats >= minRepeats) {
+        const covered = Math.min(tokens.length - prev, repeats * period);
+        return { loop_detected: true, onset_token: prev, period, repeat_count: repeats, loop_fraction: Number((covered / tokens.length).toFixed(4)) };
+      }
+    }
+  }
+  return { loop_detected: false, onset_token: null, period: null, repeat_count: 0, loop_fraction: 0 };
+}
+function entropyCurve(tokens, win = 64, step = 32) {
+  if (tokens.length < win) { const h = shannonEntropy(tokens); return { initial_entropy: h, min_entropy: h, entropy_drop_ratio: 0, entropy_collapse_detected: false }; }
+  const pts = [];
+  for (let i = 0; i <= tokens.length - win; i += step) pts.push({ offset: i, entropy: shannonEntropy(tokens.slice(i, i + win)) });
+  const init = pts[0].entropy; let minE = init, onset = null;
+  for (const p of pts) { if (p.entropy < minE) minE = p.entropy; if (onset === null && init > 1.5 && p.entropy < init * 0.55) onset = p.offset; }
+  return { initial_entropy: init, min_entropy: minE, entropy_drop_ratio: init > 0 ? Number(((init - minE) / init).toFixed(4)) : 0, entropy_collapse_detected: onset !== null, collapse_onset_token: onset };
+}
+function analyze(rec) {
+  const text = typeof rec === "string" ? rec : (rec.trace || rec.text || "");
+  const tokens = tokenize(text);
+  const loop = detectLoops(tokens);
+  const entropy = entropyCurve(tokens);
+  const lower = text.toLowerCase();
+  const phraseHits = REPAIR_PHRASES.reduce((a, p) => a + (lower.split(p).length - 1), 0);
+  const rewindTags = (lower.match(/\[rewind\]|\[loop[-_ ]?repair\]|\[reset\]/g) || []).length;
+  const repair_suspected = phraseHits >= 3 || rewindTags >= 1;
+  let severity = 0;
+  if (loop.loop_detected) severity += Math.min(60, 35 + Math.round(loop.loop_fraction * 40));
+  if (entropy.entropy_collapse_detected) severity += Math.min(30, Math.round(entropy.entropy_drop_ratio * 40));
+  if (repair_suspected) severity += 25;
+  severity = Math.min(100, severity);
+  const verdict = loop.loop_detected ? "COLLAPSED" : repair_suspected ? "MASKED_REPAIR" : (entropy.entropy_collapse_detected || severity >= 25) ? "DEGRADED" : "HEALTHY";
+  return { id: rec.id || "custom-trace", model: rec.model || "unknown", token_count: tokens.length, verdict, severity_score: severity, loop, entropy, repair: { repair_suspected, phrase_hits: phraseHits, rewind_tags: rewindTags } };
+}
+const DEMO = [
+  { id: "bf16-healthy", model: "base-30b-bf16", trace: "To evaluate the asymptotic convergence of the coupled oscillator under damping gamma, first separate the radial and angular components in polar coordinates. Expanding the perturbation around the limit cycle gives a Floquet multiplier lambda = exp(-2*pi*gamma/omega). Checking boundary conditions at t=0 confirms stability for gamma > 0. Next, substitute the empirical constants from Table 2: omega=1.414, gamma=0.085, yielding a decay time constant tau = 11.76 seconds. Cross-verifying with numerical RK4 integration at dt=0.01 agrees to four significant digits." },
+  { id: "ternary-1.58b-collapse", model: "model-30b-ternary-1.58bit", trace: "First let us check the eigenvalue condition for the matrix A. " + "Therefore we check if lambda equals two and substitute back into the trace equation to verify the sign. ".repeat(7) },
+  { id: "masked-loop-repair", model: "vendor-quant-v1.5-runner", trace: "Step 1: Compute the integral. Wait, let me reconsider the poles. Wait, let me reconsider the sign. Actually, let me step back. [REWIND] Proceeding with final answer: 42." }
+];
+function render(items) {
+  const el = document.getElementById("out");
+  el.style.display = "block";
+  el.innerHTML = items.map(r => `<div style="border-top:1px solid #243047;padding-top:10px;margin-top:10px"><span class="badge ${r.verdict}">${r.verdict}</span> <b>${r.id}</b> (${r.model}) · tokens=${r.token_count} · severity=${r.severity_score}/100<pre>${JSON.stringify({loop:r.loop, entropy:r.entropy, repair:r.repair}, null, 2)}</pre></div>`).join("");
+}
+function runDemo() { render(DEMO.map(analyze)); }
+function runInput() {
+  const raw = document.getElementById("trace").value.trim();
+  if (!raw) return;
+  let recs;
+  try { const p = JSON.parse(raw); recs = Array.isArray(p) ? p : [p]; } catch { recs = [{ id: "custom-trace", trace: raw }]; }
+  render(recs.map(analyze));
+}
+</script>
+</body>
+</html>
