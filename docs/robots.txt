@@ -1,0 +1,5 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://themoonlightlabs.github.io/reason-audit/sitemap.xml
+# LLM discovery guide: https://themoonlightlabs.github.io/reason-audit/llms.txt
