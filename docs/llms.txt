@@ -1,0 +1,30 @@
+# reason-audit
+
+> Zero-dependency auditing toolkit, GitHub Action SARIF 2.1.0 CI gate, and 100% client-side web analyzer for long-horizon LLM reasoning loop collapse, rolling Shannon entropy decay, hidden loop-repair/rewind artifacts, false-proceed reliability, and GPU/KV-cache inference rooflines.
+
+- Live Client-Side Web Analyzer: https://themoonlightlabs.github.io/reason-audit/
+- Source Repository: https://github.com/TheMoonlightLabs/reason-audit
+- Issue Tracker: https://github.com/TheMoonlightLabs/reason-audit/issues
+- License: MIT
+- Runtime Requirements: Python >= 3.10 (zero third-party dependencies); optional Node.js >= 22 for the adversarial multi-turn evaluator and 65K-token latency profiler.
+
+## Python CLI Commands
+
+```bash
+python3 -m reason_audit demo
+python3 -m reason_audit analyze traces.jsonl --json report.json --md report.md --sarif reason-audit.sarif --fail-on-collapse
+python3 -m reason_audit roofline --gpu h100-sxm --params-b 30 --active-params-b 3 --layers 48 --kv-heads 4 --context 32768 --concurrency 16 --loop-passes 1
+```
+
+## GitHub Action & SARIF 2.1.0 CI Gate
+
+```yaml
+- uses: TheMoonlightLabs/reason-audit@master
+  with:
+    input: traces.jsonl
+    sarif-out: reason-audit.sarif
+    md-out: reason-audit-card.md
+    fail-on-collapse: "true"
+```
+
+SARIF rules: `RA001` (`ReasoningLoopCollapse`, up to 8192-token periods), `RA002` (`MaskedLoopRepair`), `RA003` (`EntropyCollapse`).
