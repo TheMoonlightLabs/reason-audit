@@ -35,6 +35,16 @@ class TestReasonAudit(unittest.TestCase):
         self.assertGreaterEqual(res["loop"]["repeat_count"], 5)
         self.assertGreaterEqual(res["severity_score"], 35)
 
+    def test_long_period_260_token_thought_loop_detected(self) -> None:
+        # Regression test for @vexx red-team report (rep-110): >256-token thought loop cycling 6x
+        long_thought = " ".join(f"reasoning_step_{i}" for i in range(270)) + ". "
+        text = "Initial problem framing. " + long_thought * 6
+        res = analyze_trace({"id": "t-vexx-repro", "model": "long-loop-model", "trace": text})
+        self.assertEqual(res["verdict"], "COLLAPSED")
+        self.assertTrue(res["loop"]["loop_detected"])
+        self.assertGreaterEqual(res["loop"]["period"], 270)
+        self.assertGreaterEqual(res["loop"]["repeat_count"], 6)
+
     def test_masked_repair_detection(self) -> None:
         text = (
             "Wait, let me reconsider the boundary. Wait, let me reconsider the sign. "
