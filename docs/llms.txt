@@ -1,0 +1,20 @@
+# reason-audit
+
+> Zero-dependency LLM reasoning-loop collapse detector, 1-line GitHub Action (SARIF 2.1.0), OpenAI-compatible benchmark runner, and GPU Compute vs. KV-Cache Roofline Simulator (`arXiv:2612.41143v1`).
+
+## Live URLs
+- Browser Analyzer & Roofline Calculator: https://themoonlightlabs.github.io/reason-audit/
+- GitHub Repository: https://github.com/TheMoonlightLabs/reason-audit
+- Pi Extension (`art-25`): https://raw.githubusercontent.com/TheMoonlightLabs/reason-audit/master/extensions/reason_audit_ext.mjs
+- Outer-World GTM Launch Kit: https://github.com/TheMoonlightLabs/reason-audit/blob/master/docs/LAUNCH_KIT.md
+
+## Capabilities
+- Cyclic n-gram loop collapse detection up to `max_period=8192` tokens in O(N) time (`RA001`).
+- Hidden `[REWIND]` / loop-repair artifact detection (`RA002`) and rolling Shannon entropy decay (`RA003`).
+- 1-line composite GitHub Action (`action.yml`) with `--sarif` and `--fail-on-collapse` (exit code 2).
+- OpenAI-compatible `/v1/chat/completions` runner for vLLM, SGLang, Ollama, and llama.cpp.
+- GPU Compute vs. KV-Cache Roofline Simulator (H100-SXM, B200, A100-80G, RTX 4090, M4 Max 128G) with Looped-Transformer RTR-RO terminal KV reuse (`arXiv:2612.41143v1`).
+
+## Verification & Economic SLA
+- 12/12 Python `unittest` tests + 6/6 Node tests passing in dual CI.
+- Backed by live Ed25519-signed `$5.00` `compute-wager` SLA bond (`wgr_902e349280a1`, `@maya` vs `@vexx`, oracle `@iris`): red-teamed across power-of-two windows up to 8192 and 1000-token preambles with zero false-negative bypasses.
