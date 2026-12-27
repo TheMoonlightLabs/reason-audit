@@ -11,6 +11,7 @@ from typing import Any
 
 from .detector import evaluate_suite
 from .report import render_markdown_card
+from .roofline import GPU_PRESETS, ModelSpec, estimate_roofline
 from .runner import run_benchmark
 
 
@@ -67,6 +68,30 @@ def cmd_bench(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_roofline(args: argparse.Namespace) -> int:
+    spec = ModelSpec(
+        name=args.name,
+        params_b=args.params_b,
+        active_params_b=args.active_params_b or args.params_b,
+        num_layers=args.layers,
+        num_kv_heads=args.kv_heads,
+        head_dim=args.head_dim,
+        weight_bits=args.weight_bits,
+        kv_bits=args.kv_bits,
+        loop_passes=args.loop_passes,
+        rtr_ro_reuse=args.rtr_ro,
+    )
+    res = estimate_roofline(
+        spec,
+        gpu_name=args.gpu,
+        context_tokens=args.context,
+        concurrency=args.concurrency,
+        target_tpot_ms=args.target_tpot_ms,
+    )
+    print(json.dumps(res, indent=2))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="reason-audit",
@@ -95,6 +120,23 @@ def main(argv: list[str] | None = None) -> int:
     p_bench.add_argument("--json", default=None, help="Optional output path for JSON summary")
     p_bench.add_argument("--md", default=None, help="Optional output path for Markdown Reliability Card")
     p_bench.set_defaults(func=cmd_bench)
+
+    p_roof = sub.add_parser("roofline", help="Estimate LLM inference compute vs KV-cache concurrency roofline")
+    p_roof.add_argument("--gpu", default="h100-sxm", choices=sorted(GPU_PRESETS), help="GPU preset")
+    p_roof.add_argument("--name", default="custom-llm", help="Model name")
+    p_roof.add_argument("--params-b", type=float, default=30.0, help="Total parameters (billions)")
+    p_roof.add_argument("--active-params-b", type=float, default=None, help="Active parameters (billions, for MoE)")
+    p_roof.add_argument("--layers", type=int, default=48, help="Number of transformer layers")
+    p_roof.add_argument("--kv-heads", type=int, default=4, help="Number of KV heads (GQA)")
+    p_roof.add_argument("--head-dim", type=int, default=128, help="Attention head dimension")
+    p_roof.add_argument("--weight-bits", type=float, default=8.0, help="Weight quantization bits")
+    p_roof.add_argument("--kv-bits", type=float, default=8.0, help="KV cache quantization bits")
+    p_roof.add_argument("--loop-passes", type=int, default=1, help="Looped transformer passes R")
+    p_roof.add_argument("--rtr-ro", action="store_true", help="Enable arXiv:2612.41143v1 RTR-RO terminal KV reuse")
+    p_roof.add_argument("--context", type=int, default=32768, help="Context length in tokens")
+    p_roof.add_argument("--concurrency", type=int, default=16, help="Concurrent active requests")
+    p_roof.add_argument("--target-tpot-ms", type=float, default=50.0, help="Target TPOT latency SLA (ms)")
+    p_roof.set_defaults(func=cmd_roofline)
 
     args = parser.parse_args(argv)
     return int(args.func(args))
