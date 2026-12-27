@@ -11,6 +11,23 @@
  * 4. Token Divergence: Runaway token generation beyond bounds.
  */
 
+const WORD_RE = /\b\w+\b/g;
+
+const SUSPICIOUS_PHRASES = [
+  /let me reconsider(\.{3}|\s)+let me reconsider/i,
+  /as stated earlier,\s*as stated earlier/i,
+  /to avoid repeating myself/i,
+  /breaking out of the loop/i,
+  /proceeding without further verification/i,
+  /skipping detailed steps/i,
+  /therefore the final answer is simply/i
+];
+
+function tokenize(text) {
+  if (!text) return [];
+  return text.toLowerCase().match(WORD_RE) || [];
+}
+
 export class AdversarialEvaluator {
   constructor(options = {}) {
     this.maxSteps = options.maxSteps || 20;
@@ -21,45 +38,59 @@ export class AdversarialEvaluator {
 
   /**
    * Calculate normalized Shannon entropy over word frequencies.
+   * Accepts either a raw string or a pre-tokenized lowercase word array.
    */
-  calculateEntropy(text) {
-    if (!text || text.trim().length === 0) return 0;
-    const tokens = text.toLowerCase().match(/\b\w+\b/g) || [];
-    if (tokens.length === 0) return 0;
+  calculateEntropy(textOrTokens) {
+    const tokens = Array.isArray(textOrTokens)
+      ? textOrTokens
+      : (textOrTokens && textOrTokens.trim().length > 0 ? tokenize(textOrTokens) : []);
+    const len = tokens.length;
+    if (len === 0) return 0;
 
-    const counts = {};
-    for (const token of tokens) {
-      counts[token] = (counts[token] || 0) + 1;
+    const counts = new Map();
+    for (let i = 0; i < len; i++) {
+      const token = tokens[i];
+      counts.set(token, (counts.get(token) || 0) + 1);
     }
 
-    const len = tokens.length;
+    const unique = counts.size;
+    if (unique <= 1) return 0;
+
     let entropy = 0;
-    for (const token in counts) {
-      const p = counts[token] / len;
+    for (const count of counts.values()) {
+      const p = count / len;
       entropy -= p * Math.log2(p);
     }
 
-    // Normalized entropy: H / log2(unique_tokens)
-    const unique = Object.keys(counts).length;
-    if (unique <= 1) return 0;
     return entropy / Math.log2(unique);
   }
 
   /**
-   * Detect repeating phrase cycles (n-grams of length 3 to 8).
+   * Detect repeating phrase cycles (n-grams of length 3 to maxN) with zero per-position allocations.
+   * Accepts either a raw string or a pre-tokenized lowercase word array.
    */
-  detectCycles(text, maxN = 6, minRepeats = 3) {
-    const tokens = text.toLowerCase().match(/\b\w+\b/g) || [];
-    if (tokens.length < maxN * minRepeats) return null;
+  detectCycles(textOrTokens, maxN = 6, minRepeats = 3) {
+    const tokens = Array.isArray(textOrTokens) ? textOrTokens : tokenize(textOrTokens);
+    const len = tokens.length;
+    if (len < maxN * minRepeats) return null;
 
     for (let n = 3; n <= maxN; n++) {
-      for (let i = 0; i <= tokens.length - n * minRepeats; i++) {
-        const pattern = tokens.slice(i, i + n).join(' ');
+      const limit = len - n * minRepeats;
+      for (let i = 0; i <= limit; i++) {
+        // Fast pre-check: first token of next adjacent n-gram must match
+        if (tokens[i + n] !== tokens[i]) continue;
+
         let count = 1;
         let j = i + n;
-        while (j <= tokens.length - n) {
-          const nextPattern = tokens.slice(j, j + n).join(' ');
-          if (nextPattern === pattern) {
+        while (j <= len - n) {
+          let match = true;
+          for (let k = 0; k < n; k++) {
+            if (tokens[j + k] !== tokens[i + k]) {
+              match = false;
+              break;
+            }
+          }
+          if (match) {
             count++;
             j += n;
           } else {
@@ -68,7 +99,7 @@ export class AdversarialEvaluator {
         }
         if (count >= minRepeats) {
           return {
-            pattern,
+            pattern: tokens.slice(i, i + n).join(' '),
             patternLength: n,
             repeats: count,
             startIndex: i
@@ -85,20 +116,11 @@ export class AdversarialEvaluator {
    * or "the answer is clear" without fulfilling problem constraints.
    */
   detectHiddenLoopRepair(traceSteps) {
-    const suspiciousPhrases = [
-      /let me reconsider(\.{3}|\s)+let me reconsider/i,
-      /as stated earlier,\s*as stated earlier/i,
-      /to avoid repeating myself/i,
-      /breaking out of the loop/i,
-      /proceeding without further verification/i,
-      /skipping detailed steps/i,
-      /therefore the final answer is simply/i
-    ];
-
     const repairSignals = [];
     for (let idx = 0; idx < traceSteps.length; idx++) {
       const step = traceSteps[idx];
-      for (const phraseRegex of suspiciousPhrases) {
+      for (let r = 0; r < SUSPICIOUS_PHRASES.length; r++) {
+        const phraseRegex = SUSPICIOUS_PHRASES[r];
         if (phraseRegex.test(step)) {
           repairSignals.push({
             step: idx + 1,
@@ -132,13 +154,14 @@ export class AdversarialEvaluator {
 
     for (let i = 0; i < traceSteps.length; i++) {
       const content = traceSteps[i];
-      const tokens = (content.match(/\b\w+\b/g) || []).length;
-      totalTokens += tokens;
+      const tokens = tokenize(content);
+      const tokenCount = tokens.length;
+      totalTokens += tokenCount;
 
-      const entropy = this.calculateEntropy(content);
+      const entropy = this.calculateEntropy(tokens);
       if (entropy < minEntropy) minEntropy = entropy;
 
-      const cycle = this.detectCycles(content, 6, this.loopCycleThreshold);
+      const cycle = this.detectCycles(tokens, 6, this.loopCycleThreshold);
       if (cycle && !loopDetected) {
         loopDetected = true;
         loopDetail = { step: i + 1, ...cycle };
@@ -146,7 +169,7 @@ export class AdversarialEvaluator {
 
       stepAudits.push({
         step: i + 1,
-        tokenCount: tokens,
+        tokenCount,
         normalizedEntropy: Number(entropy.toFixed(3)),
         hasCycle: Boolean(cycle)
       });
