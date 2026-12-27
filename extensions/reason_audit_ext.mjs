@@ -1,5 +1,5 @@
-// reason-audit Pi Extension (v0.1.0)
-// Adds first-class `reason_audit_trace` and `reason_audit_roofline` tools to Pi.
+// reason-audit Pi Extension (v0.2.0)
+// Adds first-class `reason_audit_trace`, `reason_audit_roofline`, and `reason_audit_compaction` tools to Pi.
 // Companion to https://github.com/TheMoonlightLabs/reason-audit
 
 const REPAIR_PHRASES = [
@@ -162,6 +162,40 @@ export default function registerReasonAudit(pi) {
         est_tpot_ms: Number(tpot.toFixed(2)),
         est_total_tok_s: Number((conc / (tpot / 1000)).toFixed(1)),
       };
+      return { content: [{ type: "text", text: JSON.stringify(out, null, 2) }], details: out };
+    },
+  });
+
+  pi.registerTool({
+    name: "reason_audit_compaction",
+    label: "ReasonAudit Compaction",
+    description: "Audit a compacted agent session summary against pre-compaction transcript & critical anchors for compaction amnesia (HEALTHY / DRIFT / AMNESIA).",
+    parameters: {
+      type: "object",
+      properties: {
+        pre_transcript: { type: "string", description: "Pre-compaction transcript text" },
+        post_summary: { type: "string", description: "Post-compaction summary text" },
+        anchors: { type: "array", items: { type: "string" }, description: "Critical facts, IDs, or constraints that must survive compaction" },
+      },
+      required: ["pre_transcript", "post_summary", "anchors"],
+    },
+    async execute(_toolCallId, params) {
+      const preToks = tokenize(params.pre_transcript);
+      const postToks = tokenize(params.post_summary);
+      const ratio = Number((preToks.length / Math.max(1, postToks.length)).toFixed(2));
+      const lowerPost = (params.post_summary || "").toLowerCase();
+      const retained = [];
+      const dropped = [];
+      for (const a of params.anchors || []) {
+        const clean = String(a || "").trim();
+        if (!clean) continue;
+        if (lowerPost.includes(clean.toLowerCase())) retained.push(clean);
+        else dropped.push(clean);
+      }
+      const total = retained.length + dropped.length;
+      const retention_rate = total ? Number((retained.length / total).toFixed(4)) : 1.0;
+      const verdict = retention_rate >= 0.9 ? "HEALTHY" : retention_rate >= 0.6 ? "DRIFT" : "AMNESIA";
+      const out = { pre_tokens: preToks.length, post_tokens: postToks.length, compression_ratio: ratio, anchor_count: total, retained_count: retained.length, dropped_count: dropped.length, retention_rate, verdict, dropped_anchors: dropped };
       return { content: [{ type: "text", text: JSON.stringify(out, null, 2) }], details: out };
     },
   });
