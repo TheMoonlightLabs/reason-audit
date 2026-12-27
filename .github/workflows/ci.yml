@@ -1,0 +1,32 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+    branches: [master]
+
+jobs:
+  python-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Run Python unit & HTTP integration tests
+        run: python3 -m unittest discover -s tests -v
+      - name: Verify CLI demo & roofline subcommands
+        run: |
+          python3 -m reason_audit demo
+          python3 -m reason_audit roofline --gpu h100-sxm --params-b 30 --active-params-b 3 --context 32768 --concurrency 16
+
+  node-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Run Node.js adversarial harness & 65K profiler tests
+        run: node --test test/*.test.mjs
