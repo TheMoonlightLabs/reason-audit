@@ -66,7 +66,7 @@ function shannonEntropy(tokens) {
   for (const v of c.values()) { const p = v / tokens.length; h -= p * Math.log2(p); }
   return Number(h.toFixed(4));
 }
-function detectLoops(tokens, n = 8, minRepeats = 3, maxPeriod = 256) {
+function detectLoops(tokens, n = 8, minRepeats = 3, maxPeriod = 8192) {
   if (tokens.length < n * minRepeats) return { loop_detected: false, onset_token: null, period: null, repeat_count: 0, loop_fraction: 0 };
   const seen = new Map();
   for (let i = 0; i <= tokens.length - n; i++) {
