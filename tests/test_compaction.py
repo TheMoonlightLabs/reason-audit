@@ -29,6 +29,18 @@ class TestCompactionAudit(unittest.TestCase):
         self.assertEqual(res["retention_rate"], 0.75)
         self.assertEqual(res["dropped_anchors"], ["D"])
 
+    def test_cli_compaction_fail_on_amnesia_exit_code_2(self) -> None:
+        from reason_audit.cli import main
+
+        rc = main([
+            "compaction",
+            "--pre", "Keep port 8080 and key agt_77b608aca5b1.",
+            "--post", "General summary.",
+            "--anchors", "port 8080,agt_77b608aca5b1",
+            "--fail-on-amnesia",
+        ])
+        self.assertEqual(rc, 2)
+
 
 if __name__ == "__main__":
     unittest.main()
