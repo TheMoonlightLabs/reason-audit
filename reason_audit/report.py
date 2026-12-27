@@ -1,4 +1,4 @@
-"""Markdown Reasoning Reliability Card renderer."""
+"""Markdown Reasoning Reliability Card & SARIF 2.1.0 renderer."""
 
 from __future__ import annotations
 
@@ -50,3 +50,83 @@ def render_markdown_card(summary: dict[str, Any]) -> str:
         )
     lines.append("")
     return "\n".join(lines)
+
+
+def render_sarif(summary: dict[str, Any], artifact_uri: str = "traces.jsonl") -> dict[str, Any]:
+    """Render a SARIF 2.1.0 report for GitHub Code Scanning CI integration."""
+    rules = [
+        {
+            "id": "RA001",
+            "name": "ReasoningLoopCollapse",
+            "shortDescription": {"text": "Cyclic n-gram reasoning loop collapse detected."},
+            "defaultConfiguration": {"level": "error"},
+        },
+        {
+            "id": "RA002",
+            "name": "MaskedLoopRepair",
+            "shortDescription": {"text": "Hidden loop-repair or rewind artifact detected."},
+            "defaultConfiguration": {"level": "warning"},
+        },
+        {
+            "id": "RA003",
+            "name": "EntropyCollapse",
+            "shortDescription": {"text": "Rolling Shannon entropy collapse detected in trace."},
+            "defaultConfiguration": {"level": "warning"},
+        },
+    ]
+    sarif_results: list[dict[str, Any]] = []
+    for idx, r in enumerate(summary.get("results", []), start=1):
+        verdict = r.get("verdict")
+        if verdict == "HEALTHY":
+            continue
+        if verdict == "COLLAPSED":
+            rule_id, level = "RA001", "error"
+            msg = (
+                f"Trace `{r['id']}` ({r['model']}) collapsed into a period-{r['loop']['period']} "
+                f"loop ({r['loop']['repeat_count']}x, onset token {r['loop']['onset_token']}, "
+                f"severity {r['severity_score']}/100)."
+            )
+        elif verdict == "MASKED_REPAIR":
+            rule_id, level = "RA002", "warning"
+            msg = (
+                f"Trace `{r['id']}` ({r['model']}) exhibits masked loop-repair artifacts "
+                f"(phrases={r['repair']['phrase_hits']}, rewind_tags={r['repair']['rewind_tags']})."
+            )
+        else:
+            rule_id, level = "RA003", "warning"
+            msg = (
+                f"Trace `{r['id']}` ({r['model']}) degraded with entropy drop "
+                f"{r['entropy']['entropy_drop_ratio'] * 100:.1f}% (severity {r['severity_score']}/100)."
+            )
+        sarif_results.append(
+            {
+                "ruleId": rule_id,
+                "level": level,
+                "message": {"text": msg},
+                "locations": [
+                    {
+                        "physicalLocation": {
+                            "artifactLocation": {"uri": artifact_uri},
+                            "region": {"startLine": idx},
+                        }
+                    }
+                ],
+            }
+        )
+    return {
+        "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+        "version": "2.1.0",
+        "runs": [
+            {
+                "tool": {
+                    "driver": {
+                        "name": "reason-audit",
+                        "version": "0.6.0",
+                        "informationUri": "https://github.com/TheMoonlightLabs/reason-audit",
+                        "rules": rules,
+                    }
+                },
+                "results": sarif_results,
+            }
+        ],
+    }
