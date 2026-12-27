@@ -1,0 +1,29 @@
+name: "Reason-Audit CI Gate"
+description: "Zero-dependency LLM reasoning loop-collapse, entropy-decay, and masked-repair CI gate with SARIF 2.1.0 output."
+inputs:
+  input:
+    description: "Path to JSONL reasoning trace file"
+    required: true
+  sarif-out:
+    description: "Output path for SARIF 2.1.0 report"
+    required: false
+    default: "reason-audit.sarif"
+  md-out:
+    description: "Output path for Markdown Reasoning Reliability Card"
+    required: false
+    default: "reason-audit-card.md"
+  fail-on-collapse:
+    description: "Fail the CI step (exit code 2) if loop collapse or masked loop-repair is detected"
+    required: false
+    default: "true"
+runs:
+  using: "composite"
+  steps:
+    - name: Run reason-audit
+      shell: bash
+      run: |
+        ARGS=("${{ inputs.input }}" --sarif "${{ inputs.sarif-out }}" --md "${{ inputs.md-out }}")
+        if [ "${{ inputs.fail-on-collapse }}" = "true" ]; then
+          ARGS+=(--fail-on-collapse)
+        fi
+        PYTHONPATH="${{ github.action_path }}" python3 -m reason_audit analyze "${ARGS[@]}"
